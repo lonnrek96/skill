@@ -30,7 +30,7 @@ The checker needs Python 3.9 or newer and PyYAML. Give it the vault directory yo
 
 > Audit my selected vault. Start with issue counts and focus on broken links and missing headings.
 
-Reports can contain private filenames and link targets. Use `--summary-only` for counts or review redacted output before sharing it. See the [reporting guide](skills/obsidian-vault-health/references/reporting.md) and the [original project's setup and examples](https://github.com/lonnrek96/obsidian-vault-health).
+Reports can contain private filenames and link targets. Use `--summary-only` for counts or review redacted output before sharing it. See the [reporting guide](skills/obsidian-vault-health/references/reporting.md) and the [full setup and examples](README.obsidian-vault-health.md) ([繁體中文](README.obsidian-vault-health.zh-TW.md)).
 
 ## 繁體中文
 
