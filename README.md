@@ -1,27 +1,44 @@
-# Agent Skills
+# Skills
+
+Two [Agent Skills](https://agentskills.io/) you can install individually from this repository.
+
+| Skill | What it does |
+| --- | --- |
+| [first-principles](skills/first-principles/SKILL.md) | Revisit a decision, check which steps are necessary, or explain a concept from its fundamentals. |
+| [obsidian-vault-health](skills/obsidian-vault-health/SKILL.md) | Audit a selected Obsidian vault for broken links, missing anchors, and malformed frontmatter without editing notes. |
+
+## Install
+
+Run the command for the skill you want from your project directory and choose your agent when prompted.
+
+```bash
+npx skills@latest add lonnrek96/skill --skill first-principles
+npx skills@latest add lonnrek96/skill --skill obsidian-vault-health
+```
+
+Use a Node.js version supported by the [Skills CLI](https://github.com/vercel-labs/skills#install-a-skill). Select the installed skill with `$skill-name` in Codex or `/skill-name` in Claude Code.
 
 ## First Principles
 
-A skill for revisiting a decision when an assumption could change the answer. It helps you check which steps are necessary, decide what would disprove an option before testing it, and state the assumptions behind any estimate. It can also explain a concept by deriving it from a small example.
-
-### Install
-
-Run this from your project and select your agent when prompted.
-
-```bash
-npx skills@latest add lonnrek96/agent-skills --skill first-principles
-```
-
-Use a Node.js version supported by the [Skills CLI](https://github.com/vercel-labs/skills#install-a-skill). In Codex, select `$first-principles`. In Claude Code, use `/first-principles`. In a compatible agent, you can also ask in plain language.
+Use it when an assumption could change a decision or when you want to understand how something works. It helps identify necessary steps, define what would disprove an option before testing, and state the assumptions behind an estimate. It can also derive a concept through a small example.
 
 > Use first principles to decide whether this workflow needs multiple agents. What would break if we combined the steps, and what test would make us keep them separate?
 
-Use it for a stuck decision, a design with questionable constraints, or a concept you want to understand from the ground up. A routine change with a known solution can follow the usual procedure.
+## Obsidian Vault Health
 
-### 繁體中文
+The checker needs Python 3.9 or newer and PyYAML. Give it the vault directory you want checked. If PyYAML is missing, install it from the skill's [requirements.txt](skills/obsidian-vault-health/requirements.txt) in an isolated Python environment outside the vault. The checker runs locally and does not rewrite notes.
 
-從專案目錄執行上方安裝指令，選擇你使用的 agent。適合用在架構、流程、產品或成本決策卡住時，也可以用來理解一個原理。技能會用你提問的語言回覆。
+> Audit my selected vault. Start with issue counts and focus on broken links and missing headings.
 
-> 用第一性原理幫我判斷這個流程需不需要多個 Agent。合併步驟會影響哪些必要結果？看到什麼測試結果就該保留分工？
+Reports can contain private filenames and link targets. Use `--summary-only` for counts or review redacted output before sharing it. See the [reporting guide](skills/obsidian-vault-health/references/reporting.md) and the [original project's setup and examples](https://github.com/lonnrek96/obsidian-vault-health).
 
-[Read the skill / 查看技能原文](skills/first-principles/SKILL.md) · [MIT License](LICENSE)
+## 繁體中文
+
+從專案目錄執行對應的安裝指令，就能單獨裝任一項技能。
+
+- **第一性原理**適合在架構、流程、產品或成本決策卡住時使用，也能從基本概念解釋一個原理。
+- **Obsidian 筆記庫健康檢查**會檢查指定筆記庫的壞連結、找不到的標題或區塊，以及 YAML 前置資料錯誤。需要 Python 3.9 以上及 PyYAML。想先保護筆記名稱和連結，可先請它只回報問題數量。
+
+## License
+
+Both skills use the MIT License. See the [collection license](LICENSE) and the original [Obsidian Vault Health copyright notice and license](skills/obsidian-vault-health/LICENSE).
