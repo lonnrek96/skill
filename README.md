@@ -2,10 +2,10 @@
 
 Two [Agent Skills](https://agentskills.io/) you can install individually from this repository.
 
-| Skill | What it does |
-| --- | --- |
-| [first-principles](skills/first-principles/SKILL.md) | Revisit a decision, check which steps are necessary, or explain a concept from its fundamentals. |
-| [obsidian-vault-health](skills/obsidian-vault-health/SKILL.md) | Audit a selected Obsidian vault for broken links, missing anchors, and malformed frontmatter without editing notes. |
+| Skill | What it does | skills.sh |
+| --- | --- | --- |
+| [first-principles](skills/first-principles/SKILL.md) | Revisit a decision, check which steps are necessary, or explain a concept from its fundamentals. | [View on skills.sh](https://www.skills.sh/lonnrek96/skill/first-principles) |
+| [obsidian-vault-health](skills/obsidian-vault-health/SKILL.md) | Audit a selected Obsidian vault for broken links, missing anchors, and malformed frontmatter without editing notes. | [View on skills.sh](https://www.skills.sh/lonnrek96/skill/obsidian-vault-health) |
 
 ## Install
 
