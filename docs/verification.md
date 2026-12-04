@@ -6,14 +6,14 @@ notes, credentials or private reports are used in tests.
 | Check | Evidence / status |
 | --- | --- |
 | Checker, privacy and regression tests | 44 tests passed locally on macOS, Python 3.9 |
-| Codex and Claude Code project directory installation | Local synthetic subprocess tests; does not prove host discovery |
+| Codex and Claude Code project directory installation | Verified from the published collection using the sample vault. Both installations reported the two expected findings. |
 | Quick installer with a new venv | Real local dependency install and execution passed; runtime paths ignored by Git |
 | Existing-install protection | Tested: no overwrite or partial second installation |
 | Exclusions, Markdown, aggregate reports | Local behavior tests |
 | Skill format and public-file pattern scan | Local check; bounded patterns, not a complete secrets guarantee |
 | Real Codex discovery and invocation | Pending; direct script execution is not discovery evidence |
 | Real Claude Code discovery and invocation | Pending; requires Claude Code access |
-| Linux / macOS / Windows, Python 3.9 and 3.13 | Six remote jobs passed on checker commit `c186ccd`; Windows skips the POSIX-only FIFO test |
+| Linux / macOS / Windows, Python 3.9 and 3.13 | All six [collection checks](https://github.com/lonnrek96/skill/actions/runs/47265976170) passed. Windows skips the POSIX-only FIFO test. |
 
 ## Reproduce local checks
 
@@ -56,5 +56,10 @@ performs them. Never silently substitute API billing or another provider.
 兩種工具的真實操作與遠端 CI 結果，必須分別取得證據後才標示通過。
 
 ## Remote checker evidence
+
+The published collection at `lonnrek96/skill` contains the installer, sample
+vault, tests, and both manuals. [The migration run](https://github.com/lonnrek96/skill/actions/runs/47264481450)
+passed all six jobs. The [original repository](https://github.com/lonnrek96/obsidian-vault-health)
+is archived.
 
 [GitHub Actions run 43020052686](https://github.com/lonnrek96/obsidian-vault-health/actions/runs/43020052686) passed all six OS/Python combinations on `c186ccd8ffc4e72a1bfd4a3f9ffd2ac8114a3e30`. Linux uses Ubuntu 24.04 because Python 3.9 packages are not available on Ubuntu 26.04. Windows local paths and encoded `file:` URIs are handled using the platform pathname conversion. This is checker/installation evidence, not real AI-host discovery or model behavior evidence.
