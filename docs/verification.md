@@ -1,7 +1,10 @@
 # Verification status / 驗證狀態
 
-This file distinguishes checker behavior from actual agent integration. No real
-notes, credentials or private reports are used in tests.
+This file records verification for the collection and distinguishes tool checks
+from actual agent integration. No real notes, credentials or private reports
+are used in tests.
+
+## Obsidian Vault Health
 
 | Check | Evidence / status |
 | --- | --- |
@@ -63,3 +66,15 @@ passed all six jobs. The [original repository](https://github.com/lonnrek96/obsi
 is archived.
 
 [GitHub Actions run 43020052686](https://github.com/lonnrek96/obsidian-vault-health/actions/runs/43020052686) passed all six OS/Python combinations on `c186ccd8ffc4e72a1bfd4a3f9ffd2ac8114a3e30`. Linux uses Ubuntu 24.04 because Python 3.9 packages are not available on Ubuntu 26.04. Windows local paths and encoded `file:` URIs are handled using the platform pathname conversion. This is checker/installation evidence, not real AI-host discovery or model behavior evidence.
+
+## Mac Storage Cleanup
+
+Verified on 2026-12-07 for [version 1.0.0](https://github.com/lonnrek96/skill/blob/0e98403/skills/mac-storage-cleanup/SKILL.md).
+
+| Check | Evidence / status |
+| --- | --- |
+| Skill format and safety | The Codex and SkillHub validators passed. SkillSpector 2.12.0 covered the full package with no findings. |
+| Public installation | Skills CLI 1.10.1 installed the published skill into an isolated Codex project. The installed `SKILL.md` matched the published file byte for byte. |
+| Node.js support | The installation completed under Node.js 22.15.0 with an engine warning. Skills CLI 1.10.1 declares Node.js 22.20.0 or later. Use a supported version for installation. |
+| Collection regression | All six [GitHub Actions jobs](https://github.com/lonnrek96/skill/actions/runs/47769246023) passed for the published commit. |
+| Host behavior | Automatic discovery and execution of the public package in a fresh agent session have not been tested. The release checks did not run a disk cleanup. |
