@@ -1,0 +1,7 @@
+interface:
+  display_name: "Video Understanding"
+  short_description: "Inspect authorized video or local frames and captions"
+  default_prompt: "Use $video-understanding to explain this video using visual and available audio evidence. State what you inspected."
+
+policy:
+  allow_implicit_invocation: true

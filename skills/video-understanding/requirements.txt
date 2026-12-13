@@ -1,0 +1,4 @@
+# Direct dependencies tested with Python 3.11. Review updates before upgrading.
+yt-dlp[default]==2026.10.26
+openai-whisper==20250625
+Pillow==13.0.0

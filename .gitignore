@@ -9,3 +9,18 @@ reports/
 artifacts/
 *.zip
 *.log
+
+# Local video work products and model weights
+runs/
+output/
+outputs/
+video-evidence/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.wav
+*.aiff
+*.srt
+*.vtt
+*.pt

@@ -78,3 +78,17 @@ Verified on 2026-12-07 for [version 1.0.0](https://github.com/lonnrek96/skill/bl
 | Node.js support | The installation completed under Node.js 22.15.0 with an engine warning. Skills CLI 1.10.1 declares Node.js 22.20.0 or later. Use a supported version for installation. |
 | Collection regression | All six [GitHub Actions jobs](https://github.com/lonnrek96/skill/actions/runs/47769246023) passed for the published commit. |
 | Host behavior | Automatic discovery and execution of the public package in a fresh agent session have not been tested. The release checks did not run a disk cleanup. |
+
+## Video Understanding
+
+Integrated on 2026-12-13 from [99de457](https://github.com/lonnrek96/video-understanding/commit/99de4573802b0e08352ff575c99e74a0571db759). The processing script, tests, original validation notes and [license](../skills/video-understanding/LICENSE) match the source. The collection includes the installer as `tools/install_video.py`, adds license metadata and pins direct dependencies to the versions in the tested Python 3.11 environment.
+
+- On macOS, Skills CLI 1.10.1 discovered all four skills locally. Selecting only `video-understanding` in a temporary project copied all nine files into both Codex and Claude Code layouts. Both copies matched the package byte for byte.
+- The Python installer also passed both temporary host layouts and refused to overwrite a modified installation. The collection suite passed 45 tests on Python 3.9. The package checker verified metadata and local references across all four skills.
+- The eight offline tests passed on Python 3.11 in the source directory and both installed copies. They exercise real FFmpeg, caption alignment, recovery, media limits and simulated remote responses. Reproduce with FFmpeg, ffprobe and Pillow available.
+
+```sh
+python3 -B -m unittest discover -s skills/video-understanding/scripts/tests -v
+```
+
+The [original validation record](../skills/video-understanding/references/validation.md) describes separate trials. This integration did not test live host invocation, native media input, network video retrieval or fresh Whisper transcription. Keep user media and run output outside the repository.

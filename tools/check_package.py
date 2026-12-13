@@ -26,8 +26,7 @@ def findings(path, content):
             for kind, pattern in PATTERNS.items() if re.search(pattern, line)]
 
 
-def main():
-    skill = ROOT / 'skills/obsidian-vault-health'
+def check_skill(skill):
     text = (skill / 'SKILL.md').read_text(encoding='utf-8')
     assert text.startswith('---\n'), 'Missing frontmatter'
     meta = yaml.safe_load(text.split('---', 2)[1])
@@ -38,6 +37,13 @@ def main():
         if not ref.startswith('https://'):
             target = (skill / ref).resolve()
             assert skill in target.parents and target.is_file(), 'Broken Skill reference'
+
+
+def main():
+    for skill in sorted((ROOT / 'skills').iterdir()):
+        if skill.is_dir() and not skill.name.startswith('.'):
+            assert not skill.is_symlink(), 'Symbolic link in skill collection'
+            check_skill(skill)
     raw = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT)
     errors = []
     for name in sorted(set(raw.decode('utf-8').split('\0')) - {''}):
