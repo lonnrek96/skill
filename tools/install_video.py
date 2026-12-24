@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 
 def main():
@@ -21,12 +22,21 @@ def main():
     target = root / 'video-understanding'
     source = Path(__file__).resolve().parents[1] / 'skills' / 'video-understanding'
     try:
-        # lexists also catches dangling symlinks; copytree refuses existing targets.
+        # lexists also catches dangling symlinks.
         if os.path.lexists(target):
             raise FileExistsError(f'Already exists: {target}. Review or back it up before reinstalling.')
         if not (source / 'SKILL.md').is_file():
             raise FileNotFoundError('Bundled SKILL.md missing; run from a complete checkout.')
-        shutil.copytree(source, target)
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='.video-stage-', dir=root) as temp:
+            stage = Path(temp) / source.name
+            shutil.copytree(source, stage)
+            for name in ('SKILL.md', 'requirements.txt', 'scripts/prepare_video.py', 'references/setup.md'):
+                if not (stage / name).is_file():
+                    raise FileNotFoundError(f'Bundled {name} missing; run from a complete checkout.')
+            if os.path.lexists(target):
+                raise FileExistsError(f'Already exists: {target}')
+            stage.rename(target)
     except OSError as error:
         print(f'Installation failed: {error}', file=sys.stderr)
         return 1

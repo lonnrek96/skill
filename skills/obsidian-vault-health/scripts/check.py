@@ -16,33 +16,69 @@ from urllib.request import url2pathname
 import yaml
 
 
+def split_frontmatter(text):
+    opening = re.match(r'---(?:\r?\n|$)', text)
+    if not opening:
+        return '', text
+    closing = re.compile(r'^---(?:\r?\n|$)', re.M).search(text, opening.end())
+    if not closing:
+        return None, text
+    return text[opening.end():closing.start()], text[closing.end():]
+
+
 def visible(text, keep_inline=False):
-    """Remove examples/comments, retaining newlines for locations."""
-    text = re.sub(r'\A---\r?\n.*?\r?\n---(?:\r?\n|$)', '', text, flags=re.S)
-    text = re.sub(r'<!--.*?-->|%%.*?%%', lambda m: '\n' * m[0].count('\n'), text, flags=re.S)
-    lines, fence = [], None
-    for line in text.splitlines():
-        match = re.match(r'^\s*(`{3,}|~{3,})', line)
-        if match:
-            marker = match[1]
-            if fence is None:
-                fence = marker
-            elif marker[0] == fence[0] and len(marker) >= len(fence):
+    """Skip examples and comments without interpreting delimiters inside them."""
+    _, body = split_frontmatter(text)
+    lines, fence, comment = [], None, None
+    tokens = re.compile(r'(`+).*?\1|<!--|%%')
+    for line in body.splitlines():
+        if fence:
+            if re.fullmatch(r'\s*' + fence + fence[0] + r'*\s*', line):
                 fence = None
             lines.append('')
-        elif fence or line.startswith(('    ', '\t')):
+            continue
+        match = re.match(r'^\s*(`{3,}|~{3,})', line)
+        if not comment and (match or line.startswith(('    ', '\t'))):
+            fence = match[1] if match else None
             lines.append('')
-        else:
-            lines.append(line if keep_inline else re.sub(r'(`+).*?\1', '', line))
+            continue
+        parts, pos = [], 0
+        while pos < len(line):
+            if comment:
+                end = line.find(comment, pos)
+                if end < 0:
+                    break
+                pos, comment = end + len(comment), None
+                continue
+            token = tokens.search(line, pos)
+            if not token:
+                parts.append(line[pos:])
+                break
+            parts.append(line[pos:token.start()])
+            if token[1]:
+                if keep_inline:
+                    parts.append(token[0])
+            else:
+                comment = '-->' if token[0] == '<!--' else '%%'
+            pos = token.end()
+        lines.append(''.join(parts))
     return '\n'.join(lines)
 
 
 def metadata(text):
-    match = re.match(r'\A---\r?\n(.*?)\r?\n---(?:\r?\n|$)', text, re.S)
-    data = yaml.safe_load(match[1]) if match else {}
+    raw, _ = split_frontmatter(text)
+    if raw is None:
+        raise ValueError('Unclosed frontmatter')
+    data = yaml.safe_load(raw) if raw.strip() else {}
     if not isinstance(data, dict):
         raise ValueError('Frontmatter must be a mapping')
     return data
+
+
+def strict_date(value):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+        raise ValueError('Expected YYYY-MM-DD')
+    return date.fromisoformat(value)
 
 
 def links(text):
@@ -79,7 +115,7 @@ def links(text):
 
 
 def anchor_exists(text, anchor):
-    text = visible(text, keep_inline=True)
+    text = visible(text, keep_inline=not anchor.startswith('^'))
     if anchor.startswith('^'):
         return bool(re.search(r'\^' + re.escape(anchor[1:]) + r'(?:\s|$)', text))
     headings = re.findall(r'^\s{0,3}#{1,6}\s+(.+?)\s*#*$', text, re.M)
@@ -125,8 +161,11 @@ def scan(root, local_root=None, today=None, projects_dir=None, inbox_dir=None, e
     def is_excluded(path):
         return any(path == p or path.startswith(p + '/') for p in excluded)
 
+    def walk_error(error):
+        raise error
+
     texts, all_files = {}, set()
-    for directory, dirs, names in os.walk(root, followlinks=False):
+    for directory, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
         dirs[:] = [d for d in dirs if not d.startswith('.') and not Path(directory, d).is_symlink()
                    and not is_excluded(Path(directory, d).relative_to(root).as_posix())]
         for name in dirs:
@@ -141,6 +180,29 @@ def scan(root, local_root=None, today=None, projects_dir=None, inbox_dir=None, e
             all_files.add(rel)
             if path.suffix == '.md' and not ('/templates/' in '/' + rel and path.name.endswith('-template.md')):
                 texts[rel] = path.read_text(encoding='utf-8')
+    by_name = defaultdict(list)
+    for name in all_files:
+        by_name[posixpath.basename(name)].append(name)
+
+    def variants(value):
+        return [value] if value.endswith('.md') else [value + '.md', value]
+
+    def resolve_link(kind, relative, target):
+        """None means explicitly excluded, an empty list means missing."""
+        possible = [relative] if kind == 'markdown' else [relative, target.lstrip('/')]
+        for candidate in possible:
+            options = variants(candidate)
+            if any(is_excluded(p) for p in options):
+                return None
+            matches = [p for p in options if p in all_files]
+            if matches:
+                return matches
+        if kind == 'markdown' or target.startswith(('.', '/')):
+            return []
+        return [p for v in variants(target) for p in by_name.get(posixpath.basename(v), ())
+                if p == v or p.endswith('/' + v)]
+
+    projects = 0
     issues, ids = [], defaultdict(list)
 
     scopes = {}
@@ -177,6 +239,7 @@ def scan(root, local_root=None, today=None, projects_dir=None, inbox_dir=None, e
         scopes[path] = document_scope(path, meta)
         canonical = bool(projects_dir and re.fullmatch(re.escape(projects_dir.rstrip('/')) + r'/[^/]+/README\.md', path))
         if canonical and meta.get('type') != 'project-alias':
+            projects += 1
             for key in ('title', 'type', 'status', 'project', 'project_id', 'project_status', 'summary_as_of', 'updated'):
                 if not meta.get(key):
                     add(path, 'required', key, 'Optional project-index profile is missing a required field.')
@@ -191,12 +254,12 @@ def scan(root, local_root=None, today=None, projects_dir=None, inbox_dir=None, e
                 add(path, 'project-status', str(meta.get('project_status')), 'Unknown project_status for the optional project-index profile.')
             for key in ('summary_as_of', 'updated'):
                 try:
-                    date.fromisoformat(str(meta.get(key)))
+                    strict_date(str(meta.get(key)))
                 except ValueError:
                     add(path, 'date', key, 'Expected an ISO date (YYYY-MM-DD); record actual source dates.')
         if inbox_dir and path.startswith(inbox_dir.rstrip('/') + '/') and Path(path).name != 'README.md':
             try:
-                age = (today - date.fromisoformat(Path(path).stem[:10])).days
+                age = (today - strict_date(Path(path).stem[:10])).days
                 detail = f'Inbox note is {age} days old' + ('; more than 7 days' if age > 7 else '')
             except ValueError:
                 detail = 'Inbox note has no readable date prefix'
@@ -235,28 +298,14 @@ def scan(root, local_root=None, today=None, projects_dir=None, inbox_dir=None, e
             if kind == 'markdown' and target.startswith('/'):
                 check_local(path, raw, Path(target), ambiguous=True)
                 continue
-            def variants(value):
-                return [value] if value.endswith('.md') else [value + '.md', value]
             relative = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
             if kind == 'markdown' and (relative == '..' or relative.startswith('../')):
                 check_local(path, raw, root / relative, ambiguous=True)
                 continue
-            possible = [relative] if kind == 'markdown' else [relative, target.lstrip('/')]
-            if target and any(is_excluded(p) or is_excluded(p + '.md') for p in possible):
+            candidates = resolve_link(kind, relative, target) if target else [path]
+            if candidates is None:
                 add(path, 'excluded-target', raw, 'Target is excluded; contents and existence were not checked.', 'info')
                 continue
-            candidates = []
-            if not target:
-                candidates = [path]
-            elif kind == 'markdown':
-                candidates = [p for p in variants(relative) if p in all_files]
-            else:
-                for candidate in (relative, target.lstrip('/')):
-                    candidates = [p for p in variants(candidate) if p in all_files]
-                    if candidates:
-                        break
-                if not candidates and not target.startswith(('.', '/')):
-                    candidates = [p for p in all_files if any(p == v or p.endswith('/' + v) for v in variants(target))]
             if not candidates:
                 if raw in allowed:
                     add(path, 'intentional-missing', raw, allowed[raw], 'info')
@@ -272,7 +321,9 @@ def scan(root, local_root=None, today=None, projects_dir=None, inbox_dir=None, e
                 add(path, 'duplicate-id', pid, 'Duplicate project_id: ' + ', '.join(paths))
     issues.sort(key=lambda item: (item['path'], item['code'], item['target']))
     return {'schema': 1, 'vault': '.', 'redacted': False, 'notes': len(texts),
-            'projects': sum(map(len, ids.values())), 'excluded': excluded, 'issues': issues}
+            'scan': dict(projects_dir=projects_dir, inbox_dir=inbox_dir, local_checks=bool(local_root),
+                         complete=True, rules_version=1),
+            'projects': projects, 'excluded': excluded, 'issues': issues}
 
 
 def identity(item):
@@ -295,6 +346,7 @@ def redact_report(report):
         issue['target'] = '[redacted]'
         issue['detail'] = 'See the private local report for details.'
     result['vault'] = '.'
+    result.pop('scan', None)
     result['redacted'] = True
     result['excluded'] = ['[redacted]'] * len(result.get('excluded', []))
     return result
@@ -373,6 +425,10 @@ def main(argv=None):
             parser.error('Baseline exclusions differ from this scan; use matching scan options.')
         if baseline.get('redacted') or any(not isinstance(i, dict) or not all(isinstance(i.get(k), str) for k in ('path', 'code', 'target')) for i in baseline['issues']):
             parser.error('Baseline must be an unredacted local report with valid issue identities.')
+        if 'scan' not in baseline:
+            print('Warning: legacy baseline lacks scan options; verify compatibility manually.', file=sys.stderr)
+        elif baseline['scan'] != report['scan']:
+            parser.error('Baseline scan options or rules differ; use a compatible report.')
         classify(report, baseline)
     else:
         for issue in report['issues']:

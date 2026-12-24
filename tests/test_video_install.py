@@ -36,3 +36,19 @@ class VideoInstallTests(unittest.TestCase):
                 self.assertNotEqual(retry.returncode, 0)
                 self.assertIn(b'Already exists', retry.stderr)
                 self.assertEqual(snapshot(installed), before)
+
+    def test_partial_copy_is_not_published(self):
+        import runpy
+        from unittest.mock import patch
+
+        def partial(source, target):
+            target.mkdir()
+            (target / 'SKILL.md').write_text('partial')
+            raise OSError('copy failed')
+
+        script = ROOT / 'tools/install_video.py'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'argv', [str(script), '--skills-dir', tmp]):
+            with patch('shutil.copytree', partial), self.assertRaises(SystemExit) as error:
+                runpy.run_path(str(script), run_name='__main__')
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual(list(Path(tmp).iterdir()), [])

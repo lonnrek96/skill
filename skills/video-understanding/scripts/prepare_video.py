@@ -2,6 +2,8 @@
 """Build local, timestamped video evidence. No paid inference or shell execution."""
 import argparse
 import concurrent.futures
+from contextlib import contextmanager, suppress
+from copy import deepcopy
 import hashlib
 import os
 import tempfile
@@ -22,16 +24,22 @@ def run(args, timeout=180):
                           text=True, timeout=timeout).stdout
 
 
-def write_json(path, data):
+@contextmanager
+def atomic_writer(path):
     path = Path(path)
     fd, temporary = tempfile.mkstemp(prefix='.checkpoint-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
+            yield handle
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def write_json(path, data):
+    with atomic_writer(path) as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
 
 
 def stamp(seconds):
@@ -40,29 +48,44 @@ def stamp(seconds):
 
 
 def seconds(value):
+    if not re.fullmatch(r'(?:[0-9]+:)?[0-5]?[0-9]:[0-5]?[0-9](?:[.,][0-9]+)?', value):
+        raise ValueError('Invalid cue timestamp')
     parts = value.replace(',', '.').split(':')
     return sum(float(v) * 60 ** i for i, v in enumerate(reversed(parts)))
 
 
-def captions(path):
+def captions(path, warnings=None):
     text = Path(path).read_text(encoding='utf-8-sig')
-    result = []
-    for block in re.split(r'\n\s*\n', text.replace('\r\n', '\n')):
+    cues, invalid = [], 0
+    for block in re.split(r'\n\s*\n', text):
         lines = block.splitlines()
         for i, line in enumerate(lines):
-            match = re.match(r'(\d[\d:.,]*)\s+-->\s+(\d[\d:.,]*)', line)
-            if not match:
+            if '-->' not in line:
                 continue
+            try:
+                left, right = line.split('-->', 1)
+                start, end = seconds(left.strip()), seconds(re.split(r'\s+', right.strip(), maxsplit=1)[0])
+                if not math.isfinite(end) or end <= start:
+                    raise ValueError('Invalid cue range')
+            except ValueError:
+                invalid += 1
+                break
             content = html.unescape(re.sub(r'<[^>]+>', '', ' '.join(lines[i + 1:]))).strip()
-            start, end = seconds(match[1]), seconds(match[2])
-            if content and end > start:
-                # Merge repeated rolling-caption cues while preserving their time coverage.
-                if result and result[-1]['text'] == content and start <= result[-1]['end']:
-                    result[-1]['end'] = max(end, result[-1]['end'])
-                else:
-                    result.append(dict(start=start, end=end, text=content))
+            if content:
+                cues.append((start, end, content))
             break
-    return sorted(result, key=lambda x: x['start'])
+    if invalid:
+        message = f'Skipped {invalid} invalid caption time ranges.'
+        progress('captions', message)
+        if warnings is not None:
+            warnings.append(message)
+    result = []
+    for start, end, content in sorted(cues, key=lambda cue: cue[:2]):
+        if result and result[-1]['text'] == content and start < result[-1]['end']:
+            result[-1]['end'] = max(end, result[-1]['end'])
+        else:
+            result.append(dict(start=start, end=end, text=content))
+    return result
 
 
 def probe(path):
@@ -101,30 +124,76 @@ class Checkpoints:
         self.lock = threading.Lock()
         if resume:
             self.state = json.loads(self.path.read_text(encoding='utf-8'))
-            if self.state.get('schema') != 2 or self.state.get('signature') != signature:
+            if self.state.get('schema') not in (2, 3) or self.state.get('signature') != signature:
                 raise ValueError('Resume input/options differ from run.json; use the original options or a new output directory')
         else:
-            self.state = dict(schema=2, signature=signature, stages={})
+            self.state = dict(schema=3, signature=signature, stages={})
             write_json(self.path, self.state)
+
+    def frame_path(self, stage):
+        directory = self.output / '.checkpoints'
+        if directory.is_symlink():
+            raise ValueError('Unexpected symlink in checkpoint output')
+        return directory / (stage + '.json')
 
     def read(self, stage):
         with self.lock:
             saved = self.state['stages'].get(stage)
+            # Older runs kept individual frames inline in run.json.
+            if saved is None and stage.startswith('frame-'):
+                path = self.frame_path(stage)
+                if path.is_symlink():
+                    raise ValueError('Unexpected symlink in frame checkpoint')
+                if path.is_file():
+                    saved = json.loads(path.read_text(encoding='utf-8'))
             if saved is None:
                 return None
             for name, digest in saved['files'].items():
                 path = self.output / name
-                if not path.is_file() or path.is_symlink() or file_hash(path) != digest:
+                if (path.is_symlink() or self.output.resolve() not in path.resolve().parents
+                        or not path.is_file() or file_hash(path) != digest):
                     raise ValueError(f'Checkpoint artifact missing or changed: {name}; use a new output directory')
             if not stage.startswith('frame-'):
                 progress(stage, 'Reusing verified checkpoint')
-            return saved['value']
+            value = deepcopy(saved['value'])
+            if stage.startswith('frame-') and value['path'] not in saved['files']:
+                raise ValueError('Frame is not covered by the checkpoint')
+            if stage == 'acquire':
+                source = self.state['signature']['source']
+                if 'path' in source:
+                    value['media'] = source['path']
+                    value['subtitle'] = None
+                else:
+                    # Legacy absolute paths refer to top-level downloads in the old output.
+                    for key in ('media', 'subtitle'):
+                        if value[key] is not None:
+                            name = value[key]
+                            if self.state['schema'] == 2:
+                                name = Path(name).name
+                            if name not in saved['files']:
+                                raise ValueError('Acquired file is not covered by the checkpoint')
+                            value[key] = str(self.output / name)
+            return value
 
     def save(self, stage, value, files=()):
         hashes = {str(Path(p).relative_to(self.output)): file_hash(p) for p in files}
+        value = deepcopy(value)
+        if stage == 'acquire' and 'url_digest' in self.state['signature']['source']:
+            for key in ('media', 'subtitle'):
+                if value[key] is not None:
+                    value[key] = str(Path(value[key]).relative_to(self.output))
+        saved = dict(value=value, files=hashes)
         with self.lock:
-            self.state['stages'][stage] = dict(value=value, files=hashes)
-            write_json(self.path, self.state)
+            if stage.startswith('frame-'):
+                path = self.frame_path(stage)
+                path.parent.mkdir(exist_ok=True)
+                write_json(path, saved)
+                return
+            # A v2 reader would interpret a relative download path against its cwd.
+            schema = 3 if stage == 'acquire' else self.state['schema']
+            candidate = dict(self.state, schema=schema, stages={**self.state['stages'], stage: saved})
+            write_json(self.path, candidate)
+            self.state = candidate
 
 
 class DownloadLog:
@@ -200,6 +269,39 @@ def public_metadata(info):
     return result
 
 
+def caption_language(tag):
+    parts = tag.lower().removesuffix('-orig').split('-')
+    if parts[0] == 'zh':
+        if 'hant' in parts or 'hans' in parts:
+            return 'zh-hant' if 'hant' in parts else 'zh-hans'
+        if set(parts) & {'tw', 'hk', 'mo'}:
+            return 'zh-hant'
+        if set(parts) & {'cn', 'sg'}:
+            return 'zh-hans'
+    return parts[0]
+
+
+def select_caption_track(manual, automatic, requested, original):
+    original = original or next((k[:-5] for k in automatic if k.endswith('-orig')), None)
+    choices = []
+    for tracks, kind in ((manual, 'manual'), (automatic, 'automatic')):
+        for key, formats in tracks.items():
+            if key == 'live_chat' or not any(x.get('ext') in ('vtt', 'srt') for x in formats):
+                continue
+            lang = caption_language(key)
+            rank, exact = 2, False
+            for priority, preferred in enumerate((requested, original)):
+                if not preferred:
+                    continue
+                wanted = caption_language(preferred)
+                if wanted == lang or (wanted == 'zh' and lang.startswith('zh-')):
+                    rank = priority
+                    exact = key.lower().removesuffix('-orig') == preferred.lower()
+                    break
+            choices.append((rank, kind != 'manual', not exact, key, kind))
+    return min(choices)[-2:] if choices else None
+
+
 def acquire(url, output, args):
     from yt_dlp import YoutubeDL
     progress('inspect', 'Checking duration, available captions and 720p formats')
@@ -216,19 +318,11 @@ def acquire(url, output, args):
     height = max((s.get('height', 0) for s in streams if s['codec_type'] == 'video'), default=0)
     if height > 720:
         raise ValueError(f'Download resolution check failed: {height}p exceeds 720p')
-    manual, automatic = info.get('subtitles') or {}, info.get('automatic_captions') or {}
-    original = next((k[:-5] for k in automatic if k.endswith('-orig')), None)
-    lang = args.language or info.get('language') or original
-    choices = []
-    for tracks, kind in ((manual, 'manual'), (automatic, 'automatic')):
-        for key, formats in tracks.items():
-            if key == 'live_chat' or not any(x.get('ext') in ('vtt', 'srt') for x in formats):
-                continue
-            matches = bool(lang and (key == lang or key.split('-')[0] == lang.split('-')[0]))
-            choices.append((0 if matches else 1, 0 if kind == 'manual' else 1, key, kind))
+    choice = select_caption_track(info.get('subtitles') or {}, info.get('automatic_captions') or {},
+                                  args.language, info.get('language'))
     subtitle, source, warnings = None, None, []
-    if choices and not args.subtitle:
-        _, _, key, kind = min(choices)
+    if choice and not args.subtitle:
+        key, kind = choice
         subopts = dict(opts, skip_download=True, writesubtitles=kind == 'manual',
                        writeautomaticsub=kind == 'automatic', subtitleslangs=[key],
                        subtitlesformat='vtt/srt', outtmpl=str(output / 'caption.%(ext)s'))
@@ -259,7 +353,8 @@ def transcribe(media, output, args, subtitle, source, checkpoint):
     if cached is not None:
         return cached
     progress('transcript', 'Reading captions or transcribing audio locally')
-    segments, warnings = captions(subtitle) if subtitle else [], []
+    warnings = []
+    segments = captions(subtitle, warnings) if subtitle else []
     if subtitle and not segments:
         warnings.append('Caption file has no readable cues; attempting local ASR.')
     if not segments:
@@ -400,22 +495,45 @@ def identity(args):
     return dict(source=source, settings=settings)
 
 
-def prepare(args):
-    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
-        raise ValueError('Install FFmpeg and ffprobe first; see references/setup.md')
-    signature = identity(args)
-    output = Path(args.output).expanduser().resolve()
-    if args.resume:
+@contextmanager
+def locked_checkpoints(output, signature, resume):
+    if resume:
         if not output.is_dir() or not (output / 'run.json').is_file():
             raise ValueError('--resume requires an existing checkpointed output directory')
     else:
         output.mkdir(parents=True, exist_ok=False, mode=0o700)
     lock_path = output / '.prepare.lock'
-    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    os.write(fd, str(os.getpid()).encode())
-    os.close(fd)
+    initialized = False
     try:
-        checkpoint = Checkpoints(output, signature, args.resume)
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            try:
+                pid = str(os.getpid()).encode()
+                if os.write(fd, pid) != len(pid):
+                    raise OSError('Incomplete lock file')
+            finally:
+                os.close(fd)
+            checkpoint = Checkpoints(output, signature, resume)
+            initialized = True
+            yield checkpoint
+        finally:
+            lock_path.unlink()
+    finally:
+        if not resume and not initialized:
+            # Only remove a newly created, still-empty directory, never run data.
+            with suppress(OSError):
+                output.rmdir()
+
+
+def prepare(args):
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        raise ValueError('Install FFmpeg and ffprobe first; see references/setup.md')
+    signature = identity(args)
+    output = Path(args.output).expanduser().resolve()
+    with locked_checkpoints(output, signature, args.resume) as checkpoint:
+        manifest_path = output / 'manifest.json'
+        if args.resume:
+            manifest_path.unlink(missing_ok=True)
         acquired = checkpoint.read('acquire')
         if acquired is None:
             if re.match(r'^https?://', args.input, re.I):
@@ -437,7 +555,7 @@ def prepare(args):
             raise ValueError('Input has no video track')
         subtitle = str(Path(args.subtitle).expanduser().resolve()) if args.subtitle else acquired['subtitle']
         source = 'user-subtitle' if args.subtitle else acquired['source']
-        results, errors = {}, []
+        results, errors = {}, {}
         # Stages checkpoint independently: a visual failure cannot discard a completed transcript.
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             futures = {
@@ -449,11 +567,12 @@ def prepare(args):
                 try:
                     results[stage] = future.result()
                 except Exception as error:
-                    errors.append((stage, error))
+                    errors[stage] = error
                     progress(stage, 'Failed; completed checkpoints are retained for --resume')
         if errors:
-            raise ValueError(f'{errors[0][0]} stage failed ({type(errors[0][1]).__name__}); '
-                             'completed stages are saved. Check dependencies/input and retry with --resume') from errors[0][1]
+            failures = '; '.join(f'{stage} stage failed ({type(errors[stage]).__name__})'
+                                 for stage in sorted(errors))
+            raise ValueError(f'{failures}; completed stages are saved. Check dependencies/input and retry with --resume')
         transcript, visual = results['transcript'], results['visuals']
         for frame in visual['frames']:
             frame['captions'] = [s for s in transcript['segments'] if s['start'] <= frame['time'] < s['end']]
@@ -462,7 +581,6 @@ def prepare(args):
                         transcript_status='available' if transcript['segments'] else 'unavailable',
                         frame_interval_seconds=visual['spacing'], frames=visual['frames'], overview=visual['overview'],
                         warnings=acquired['warnings'] + transcript['warnings'] + visual['warnings'])
-        write_json(output / 'manifest.json', manifest)
         lines = ['# Video evidence', '', f'Duration: {stamp(duration)}; overview spacing: {visual["spacing"]:.2f}s.',
                  f'Transcript source: {transcript["source"] or "unavailable"}.',
                  'Preparation is not proof that the AI viewed the images.',
@@ -470,12 +588,12 @@ def prepare(args):
         for frame in visual['frames']:
             lines += [f'## {stamp(frame["time"])} ({frame["time"]:.3f}s)', f'Frame: {frame["path"]}',
                       *[f'[{stamp(s["start"])}] {s["text"]}' for s in frame['captions']], '']
-        (output / 'timeline.md').write_text('\n'.join(lines), encoding='utf-8')
+        with atomic_writer(output / 'timeline.md') as handle:
+            handle.write('\n'.join(lines))
+        write_json(manifest_path, manifest)
         progress('complete', 'Evidence saved; AI interpretation is still required')
         print(json.dumps(dict(output=str(output), duration=duration, frames=len(visual['frames']),
                               transcript_source=transcript['source'], warnings=manifest['warnings']), ensure_ascii=False))
-    finally:
-        lock_path.unlink()
 
 
 def main():

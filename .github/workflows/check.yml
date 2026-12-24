@@ -31,3 +31,20 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Skill format and public-file secret patterns
         run: python tools/check_package.py
+  video-offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Prepare offline video test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          sh tools/setup-dev.sh
+      - name: Run synthetic media and recovery tests
+        run: .venv/bin/python -B -m unittest discover -s skills/video-understanding/scripts/tests -v

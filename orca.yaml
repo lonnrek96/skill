@@ -1,0 +1,11 @@
+worktree:
+  baseRef: origin/main
+  sharedDirectories: []
+setupAgentStartupPolicy: wait-for-setup
+scripts:
+  setup: sh tools/setup-dev.sh
+defaultTabs:
+  - title: Development
+    command: git status --short --branch
+  - title: Offline tests
+    command: .venv/bin/python -B -m unittest discover -s tests && .venv/bin/python -B -m unittest discover -s skills/video-understanding/scripts/tests && .venv/bin/python -B tools/check_package.py

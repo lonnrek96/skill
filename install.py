@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Install project-local skills without overwriting an existing installation."""
 import argparse
+from contextlib import ExitStack
+import os
 import json
 from pathlib import Path
 import shutil
@@ -11,6 +13,14 @@ import venv
 
 NAME = 'obsidian-vault-health'
 SOURCE = Path(__file__).resolve().parent / 'skills' / NAME
+
+
+def resolve_interpreter(python):
+    # Keep the venv entry point even when it is a symlink to a system Python.
+    found = shutil.which(str(python))
+    if not found:
+        raise ValueError('Python interpreter not found')
+    return Path(found).absolute()
 
 
 def install(project, agent, python):
@@ -24,20 +34,33 @@ def install(project, agent, python):
             raise ValueError('An installation already exists; review it before replacing it.')
         if any(p.is_symlink() for p in (dest.parent, dest.parent.parent)):
             raise ValueError('Skill parent directories must not be symbolic links.')
+    python = resolve_interpreter(python)
     subprocess.run([str(python), '-c', 'import sys, yaml; assert sys.version_info >= (3, 9)'], check=True, capture_output=True)
     created = []
     try:
-        for dest in destinations:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix='.skill-stage-', dir=dest.parent) as temp:
+        with ExitStack() as stack:
+            staged = []
+            for dest in destinations:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                temp = stack.enter_context(tempfile.TemporaryDirectory(prefix='.skill-stage-', dir=dest.parent))
                 stage = Path(temp) / NAME
                 shutil.copytree(SOURCE, stage, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'runtime.json'))
-                (stage / 'runtime.json').write_text(json.dumps({'python': str(Path(python).absolute())}) + '\n')
+                (stage / 'runtime.json').write_text(json.dumps({'python': str(python)}) + '\n')
+                staged.append((stage, dest, stage.stat()))
+            for stage, dest, identity in staged:
+                if os.path.lexists(dest):
+                    raise FileExistsError('Installation appeared during staging.')
                 stage.rename(dest)
-            created.append(dest)
-    except Exception:
-        for dest in created:
-            shutil.rmtree(dest)
+                created.append((dest, identity))
+    except BaseException:
+        for dest, identity in reversed(created):
+            try:
+                if os.path.samestat(identity, dest.lstat()):
+                    shutil.rmtree(dest)
+                else:
+                    print('Installation changed during rollback; preserved for review.', file=sys.stderr)
+            except OSError:
+                print('Rollback incomplete; inspect the destination before retrying.', file=sys.stderr)
         raise
     return destinations
 
@@ -47,7 +70,7 @@ def main(argv=None):
     parser.add_argument('--project', type=Path, required=True)
     parser.add_argument('--agent', choices=('codex', 'claude-code', 'both'), required=True)
     runtime = parser.add_mutually_exclusive_group(required=True)
-    runtime.add_argument('--python', type=Path, help='Existing Python 3.9+ interpreter with PyYAML.')
+    runtime.add_argument('--python', help='Existing Python 3.9+ interpreter with PyYAML.')
     runtime.add_argument('--venv', type=Path, help='Create a NEW environment outside your vault; installs dependencies from the package index.')
     args = parser.parse_args(argv)
     # Validate all destinations before any environment creation or download.
@@ -71,12 +94,13 @@ def main(argv=None):
         except (OSError, subprocess.CalledProcessError):
             parser.error('Environment setup failed; no Skill installed. The new environment may remain for inspection.')
     try:
+        python = resolve_interpreter(python)
         destinations = install(project, args.agent, python)
     except (OSError, ValueError, subprocess.CalledProcessError):
         parser.error('Installation failed. Check Python/PyYAML and destination permissions; existing skills were preserved.')
     for dest in destinations:
         print('Installed:', dest)
-    print('Python:', Path(python).absolute())
+    print('Python:', python)
     print('Restart the agent if the Skill does not appear. No agent or model was launched.')
     return 0
 

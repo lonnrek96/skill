@@ -26,6 +26,10 @@ The JSON schema version is 1. Each issue has a vault-relative `path`, `code`,
 `age`: `unclassified`, `new` or `historical`.
 
 A baseline compares `(path, code, target)`. Use the same vault and options.
+Private reports include a `scan` field with profile directories, whether local
+checks were enabled, rules version and completion. Mismatches are rejected.
+Older reports without this field remain readable with a warning. Verify the
+same local root manually since absolute paths are omitted from these settings.
 Moving a file can make a diagnostic appear new, so inspect renames manually.
 An unchanged error can produce exit 0 when it is historical; this does not mean
 the vault has no errors. Baselines must be ordinary private JSON reports, not

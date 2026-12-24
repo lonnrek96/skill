@@ -2,6 +2,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +44,69 @@ class FeatureTests(unittest.TestCase):
             except SystemExit as exc:
                 code = exc.code
         return code, out.getvalue(), err.getvalue()
+
+    def test_walk_errors_abort_privately_but_empty_vault_succeeds(self):
+        self.assertEqual(self.cli('--json')[0], 0)
+        child = self.vault / 'private-canary'
+        child.mkdir()
+        scandir = os.scandir
+        for directory, error in ((self.vault, PermissionError), (child, PermissionError),
+                                 (child, FileNotFoundError)):
+            def inaccessible(path):
+                if Path(path) == directory.resolve():
+                    raise error('private-canary')
+                return scandir(path)
+            with self.subTest(directory=directory, error=error), patch.object(os, 'scandir', inaccessible):
+                code, out, err = self.cli('--json')
+                self.assertEqual((code, out), (2, ''))
+                self.assertNotIn('private-canary', err)
+
+    def test_relative_note_precedes_excluded_root_and_vice_versa(self):
+        self.put('X.md', '# Root')
+        self.put('d/X.md', '# Local')
+        self.put('d/source.md', '[[X#BAD]]')
+        for excluded, expected in [('X.md', 'missing-anchor'), ('d/X.md', 'excluded-target')]:
+            issues = check.scan(self.vault, exclude=[excluded])['issues']
+            self.assertEqual([i['code'] for i in issues], [expected])
+
+    def test_short_wiki_lookup_preserves_suffix_and_ambiguity(self):
+        self.put('nested/d/X.md', '# Local')
+        self.put('other/X.md', '# Other')
+        self.put('note.md', '[[d/X#Local]] [[X]] [[absent]]')
+        issues = check.scan(self.vault)['issues']
+        self.assertCountEqual([(i['code'], i['target']) for i in issues],
+                              [('ambiguous-link', 'X'), ('missing-link', 'absent')])
+
+    def test_frontmatter_and_code_boundaries(self):
+        self.put('unclosed.md', '---\ntitle: [bad\n# Body')
+        self.put('empty.md', '---\n---\n[[missing]]\n---\n')
+        self.put('code.md', '~~~txt\n<!--\n~~~\n[[broken]]\n<!-- comment -->\n`^fake text`\n[[#^fake]]')
+        self.assertCountEqual([(i['code'], i['target']) for i in check.scan(self.vault)['issues']],
+                              [('frontmatter', ''), ('missing-link', 'missing'),
+                               ('missing-link', 'broken'), ('missing-anchor', '#^fake')])
+
+    def test_strict_dates_and_project_count_without_id(self):
+        self.put('Projects/one/README.md', "---\nsummary_as_of: '20261201'\nupdated: '2026-W49-2'\n---")
+        self.put('Projects/alias/README.md', '---\ntype: project-alias\n---')
+        self.put('Inbox/2026-W49-2.md', '')
+        report = check.scan(self.vault, projects_dir='Projects', inbox_dir='Inbox')
+        self.assertEqual(report['projects'], 1)
+        self.assertCountEqual([i['target'] for i in report['issues'] if i['code'] == 'date'],
+                              ['summary_as_of', 'updated'])
+        self.assertIn('no readable date', next(i['detail'] for i in report['issues'] if i['code'] == 'candidate'))
+
+    def test_baseline_options_and_legacy_compatibility(self):
+        path = self.root / 'baseline.json'
+        report = check.scan(self.vault)
+        path.write_text(json.dumps(report))
+        for flag, value in [('--projects-dir', 'Projects'), ('--inbox-dir', 'Inbox'), ('--local-root', str(self.root))]:
+            self.assertEqual(self.cli('--baseline', str(path), flag, value)[0], 2)
+        report.pop('scan')
+        path.write_text(json.dumps(report))
+        code, _, err = self.cli('--baseline', str(path))
+        self.assertEqual(code, 0)
+        self.assertIn('legacy', err.lower())
+        self.assertNotIn('private-canary', self.cli('--json', '--redact', '--projects-dir', 'private-canary')[1])
 
     def test_excluded_tree_is_not_read_or_counted(self):
         self.put('Private/Secret.md', '[[Missing]]')
@@ -133,6 +198,43 @@ class FeatureTests(unittest.TestCase):
             proc = subprocess.run([runtime['python'], str(dest / 'scripts/check.py'), '--vault', str(self.vault), '--json'], capture_output=True, text=True, timeout=15)
             self.assertEqual(proc.returncode, 1, proc.stderr)
             self.assertEqual(json.loads(proc.stdout)['issues'][0]['code'], 'missing-link')
+
+    def test_python_on_path_is_the_recorded_interpreter(self):
+        exe = Path(sys.executable)
+        output = io.StringIO()
+        with patch.dict(os.environ, PATH=str(exe.parent) + os.pathsep + os.environ['PATH']), contextlib.redirect_stdout(output):
+            expected = str(Path(shutil.which(exe.name)).absolute())
+            installer.main(['--project', str(self.root), '--agent', 'codex', '--python', exe.name])
+        runtime = self.root / '.agents/skills' / installer.NAME / 'runtime.json'
+        self.assertEqual(json.loads(runtime.read_text())['python'], expected)
+        self.assertIn('Python: ' + expected, output.getvalue())
+
+    def test_stage_cleanup_failure_rolls_back_published_skills(self):
+        original = tempfile.TemporaryDirectory.cleanup
+        def fail_once(temp):
+            original(temp)
+            if '.agents' in Path(temp.name).parts:
+                raise OSError('cleanup')
+        with patch.object(tempfile.TemporaryDirectory, 'cleanup', fail_once), self.assertRaisesRegex(OSError, 'cleanup'):
+            installer.install(self.root, 'both', sys.executable)
+        for host in ('.agents', '.claude'):
+            self.assertFalse((self.root / host / 'skills' / installer.NAME).exists())
+
+    def test_second_publish_failure_rolls_back_only_own_install(self):
+        rename = Path.rename
+        first = self.root / '.agents/skills' / installer.NAME
+        for replaced in (False, True):
+            def publish(stage, dest):
+                if '.claude' in dest.parts:
+                    self.assertTrue(first.is_dir())
+                    if replaced:
+                        rename(first, self.root / 'moved')
+                        first.mkdir()
+                    raise OSError('second publish')
+                return rename(stage, dest)
+            with patch.object(Path, 'rename', publish), self.assertRaisesRegex(OSError, 'second publish'):
+                installer.install(self.root, 'both', sys.executable)
+            self.assertEqual(first.exists(), replaced)
 
     def test_existing_install_prevents_partial_second_install(self):
         old = self.root / '.claude/skills/obsidian-vault-health'
